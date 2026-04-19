@@ -11,20 +11,20 @@
 
 // --- Inputs de Trading ---
 input double         Lot_Size         = 0.01;      // Volumen de Lote
-input int            Stop_Loss_Pips   = 500;       // Stop Loss en Puntos (ej: 50 pips * 10 = 500 puntos)
-input int            Take_Profit_Pips = 1000;      // Take Profit en Puntos (ej: 100 pips * 10 = 1000 puntos)
+input int            Stop_Loss_Pips   = 150;       // Stop Loss en Puntos (ej: 50 pips * 10 = 500 puntos)
+input int            Take_Profit_Pips = 150;      // Take Profit en Puntos (ej: 100 pips * 10 = 1000 puntos)
 input ulong         Magic_Number     = 12345; // "MA_RSI_123"; // Número Mágico para identificar órdenes
 
 // --- Inputs de Medias Móviles (MA) ---
-input int            Fast_MA_Period   = 20;        // Periodo de la MA Rápida
+input int            Fast_MA_Period   = 21;        // Periodo de la MA Rápida
 input int            Slow_MA_Period   = 50;        // Periodo de la MA Lenta
 input ENUM_MA_METHOD MA_Method        = MODE_EMA;  // Método de la MA (EMA, SMA, etc.)
 input ENUM_APPLIED_PRICE MA_Applied   = PRICE_CLOSE; // Precio Aplicado
 
 // --- Inputs del RSI ---
 input int            RSI_Period       = 14;        // Periodo del RSI
-input int            RSI_Oversold     = 40;        // Nivel de Sobrevendido (Ajustado para confirmación)
-input int            RSI_Overbought   = 60;        // Nivel de Sobrecomprado (Ajustado para confirmación)
+input int            RSI_Oversold     = 35;        // Nivel de Sobrevendido (Ajustado para confirmación)
+input int            RSI_Overbought   = 65;        // Nivel de Sobrecomprado (Ajustado para confirmación)
 
 // --- FILTRO CLAVE: Inputs de Consolidación del RSI ---
 // Si el RSI se mantiene entre estos valores, el mercado es lateral y NO se opera.
@@ -35,6 +35,9 @@ input int            RSI_Consolidation_Upper = 55; // Límite Superior de Consol
 int h_fast_ma;
 int h_slow_ma;
 int h_rsi;
+
+// Global variable (declare outside OnTick, at the top of your file)
+datetime lastBarTime = 0;
 
 //+------------------------------------------------------------------+
 //| Función de Inicialización del EA                                 |
@@ -53,7 +56,7 @@ int OnInit()
    {
       Print("Error al crear handles de indicadores. Error: ", GetLastError());
       return(INIT_FAILED);
-   }
+   } 
    
    return(INIT_SUCCEEDED);
 }
@@ -63,69 +66,125 @@ int OnInit()
 //+------------------------------------------------------------------+
 void OnTick()
 {
+   // Only execute when a new M1 candle opens
+   datetime currentBarTime = iTime(_Symbol, PERIOD_M1, 0);
+   if(currentBarTime == lastBarTime)
+      return; // Same candle, do nothing
+   
+   lastBarTime = currentBarTime;
+   
+   // Print("Init OnTick");
+      
    // Si hay una posición abierta, no hacemos nada para evitar sobre-operar
    if(PositionSelect(_Symbol)) return;
 
    // 1. Array para almacenar los datos de los indicadores
    double fast_ma_array[3], slow_ma_array[3], rsi_array[3];
-
-   // 2. Copiar los datos de los buffers de los indicadores
+   
+   // 2. Copiar buffers
    if(CopyBuffer(h_fast_ma, 0, 0, 3, fast_ma_array) <= 0 ||
       CopyBuffer(h_slow_ma, 0, 0, 3, slow_ma_array) <= 0 ||
-      CopyBuffer(h_rsi, 0, 0, 3, rsi_array) <= 0)
+      CopyBuffer(h_rsi,     0, 0, 3, rsi_array)     <= 0)
    {
-      Print("Error al copiar datos de indicadores.");
-      return;
+       Print("Error al copiar datos de indicadores.");
+       return;
    }
+      
+   // Current and previous values
+   double fast_ma_curr = fast_ma_array[2];
+   double fast_ma_prev = fast_ma_array[1];
+   
+   double slow_ma_curr = slow_ma_array[2];
+   double slow_ma_prev = slow_ma_array[1];
+   
+   double rsi_curr = GetRSI(14, 1); // last closed bar // rsi_array[2];
+   double rsi_prev = GetRSI(14, 2); // 2 bars ago // rsi_array[1];
+   
+   /*
+   // --- SMA del RSI ---
+   
+   int smaPeriod = 14;
+   
+   double sum = 0;
+   int count = 0;
 
-   // [2] es la barra de hace dos períodos (valor "anterior")
-   // [1] es la barra CERRADA actual (valor "corriente")
-   // [0] es la barra INCOMPLETA (se ignora)
-   
-   double fast_ma_curr = fast_ma_array[1];
-   double slow_ma_curr = slow_ma_array[1];
-   double rsi_curr     = rsi_array[1];
-   
-   // *** VALOR ANTERIOR: Ahora se usa el índice [2] de forma segura ***
-   double fast_ma_prev = fast_ma_array[2]; 
-   double slow_ma_prev = slow_ma_array[2];
-   double rsi_prev     = rsi_array[2];     
-   
+   for(int i = 0; i < ArraySize(rsi_array); i++)
+   {
+      sum += rsi_array[i];
+      count++;
+   }
+     
+   double smaRsi_curr = sum / count;   
+   */
    // --- FILTRO CLAVE DE CONSOLIDACIÓN ---
    // Si el RSI se encuentra en la zona central y "perezosa", el mercado está lateral.
+   /*
    if (rsi_curr >= RSI_Consolidation_Lower && rsi_curr <= RSI_Consolidation_Upper)
    {
-       //Print("Filtro de Consolidación Activo: RSI en zona central. No se opera.");
+       // Print("Filtro de Consolidación Activo: RSI en zona central. No se opera.");
        return; // Salir de la función. No se genera ninguna señal.
    }
-
+   */
    // --- Reglas de Trading (Basadas en Cruce de MA y Confirmación de Momento del RSI) ---
    // --- 1. DETECCIÓN DE SEÑALES DE CRUCE ---
    
    // --- SEÑAL DE COMPRA (LONG) ---
-   bool buy_cross = (fast_ma_prev <= slow_ma_prev && fast_ma_curr > slow_ma_curr); // Cruce alcista
-   bool buy_rsi_conf = (rsi_curr > RSI_Oversold /*&& rsi_prev <= RSI_Oversold*/) /*|| (rsi_curr > 50 && rsi_prev <= 50)*/; // RSI subiendo fuertemente desde zona baja
+   bool buy_cross  = (fast_ma_prev <= slow_ma_prev && fast_ma_curr > slow_ma_curr);
+   bool buy_rsi_conf  = (rsi_curr > rsi_prev /*&& rsi_curr > smaRsi_curr*/);
    
    // --- SEÑAL DE VENTA (SHORT) ---
-   bool sell_cross = (fast_ma_prev >= slow_ma_prev && fast_ma_curr < slow_ma_curr); // Cruce bajista
-   bool sell_rsi_conf = (rsi_curr < RSI_Overbought /*&& rsi_prev >= RSI_Overbought*/) /*|| (rsi_curr < 50 && rsi_prev >= 50)*/; // RSI cayendo fuertemente desde zona alta
+   bool sell_cross = (fast_ma_prev >= slow_ma_prev && fast_ma_curr < slow_ma_curr);
+   bool sell_rsi_conf = (rsi_curr < rsi_prev /*&& rsi_curr < smaRsi_curr*/);
    
    // --- 2. GESTIÓN DE POSICIONES ABIERTAS (Cierre por Cruce Contratendencia) ---
    CheckAndClosePositions(buy_cross, sell_cross);
    
    // --- 3. APERTURA DE NUEVAS POSICIONES (Solo si no hay posiciones abiertas) ---
+   /*
    if (!PositionSelect(_Symbol)) // Verificar si NO hay posiciones abiertas en este símbolo
    {
+   */
        if (buy_cross && buy_rsi_conf)
        {
+           PrintArray(rsi_array);
+           PrintArray(fast_ma_array);
+           PrintArray(slow_ma_array);
+           Print("BUY fast_ma_prev=", fast_ma_prev,
+              " fast_ma_curr=", fast_ma_curr,
+              " slow_ma_prev=", slow_ma_prev,
+              " slow_ma_curr=", slow_ma_curr,
+              " rsi_curr=", rsi_curr,
+              " rsi_prev=", rsi_prev /*,
+              " smaRsi_curr=", smaRsi_curr*/);
+           if (rsi_curr >= RSI_Consolidation_Lower && rsi_curr <= RSI_Consolidation_Upper)
+           {
+               Print("Filtro de Consolidación Activo: RSI en zona central. No se opera.");
+               return; // Salir de la función. No se genera ninguna señal.
+           }
            OpenPosition(ORDER_TYPE_BUY);
        }
        else if (sell_cross && sell_rsi_conf)
        {
+           PrintArray(rsi_array);
+           PrintArray(fast_ma_array);
+           PrintArray(slow_ma_array);
+           Print("SELL fast_ma_prev=", fast_ma_prev,
+              " fast_ma_curr=", fast_ma_curr,
+              " slow_ma_prev=", slow_ma_prev,
+              " slow_ma_curr=", slow_ma_curr,
+              " rsi_curr=", rsi_curr,
+              " rsi_prev=", rsi_prev /*,
+              " smaRsi_curr=", smaRsi_curr*/);
+           if (rsi_curr >= RSI_Consolidation_Lower && rsi_curr <= RSI_Consolidation_Upper)
+           {
+               Print("Filtro de Consolidación Activo: RSI en zona central. No se opera.");
+               return; // Salir de la función. No se genera ninguna señal.
+           }
            OpenPosition(ORDER_TYPE_SELL);
        }
+   /*
    }   
-   
+   */
 }
 
 //+------------------------------------------------------------------+
@@ -184,7 +243,7 @@ void OpenPosition(ENUM_ORDER_TYPE type)
    // Enviar la solicitud de trading
    if(!OrderSend(request, result))
    {
-      Print("Error al enviar solicitud de orden. Código: ", GetLastError());
+      Print("Error al enviar solicitud de orden. Código: ", GetLastError(), ". Price: ", price, ". Point: ", point);
    }
    else
    {
@@ -258,4 +317,66 @@ void CheckAndClosePositions(bool buy_signal, bool sell_signal)
          }
       }
    }
+}
+
+void PrintArray(const double &arr[], string label = "Array")
+{
+   string result = label + ": [";
+   for(int i = 0; i < ArraySize(arr); i++)
+   {
+      result += DoubleToString(arr[i], 5);
+      if(i < ArraySize(arr) - 1)
+         result += ", ";
+   }
+   result += "]";
+   Print(result);
+}
+
+double GetRSI(int period, int shift)
+{
+   // Get enough close prices (period + shift + extra for warmup)
+   double closes[];
+   int barsNeeded = period + shift + period; // extra warmup bars
+   
+   if(CopyClose(_Symbol, PERIOD_CURRENT, 0, barsNeeded, closes) <= 0)
+   {
+      Print("Error copiando closes: ", GetLastError());
+      return -1;
+   }
+   
+   ArraySetAsSeries(closes, true);
+   
+   // Calculate initial average gain/loss (Wilder's smoothing)
+   double avgGain = 0, avgLoss = 0;
+   
+   // Start from the oldest bars (high index) toward newer
+   int startIdx = barsNeeded - 1;
+   
+   for(int i = startIdx; i > startIdx - period; i--)
+   {
+      double change = closes[i-1] - closes[i];
+      if(change > 0) avgGain += change;
+      else           avgLoss -= change;
+   }
+   
+   avgGain /= period;
+   avgLoss /= period;
+   
+   // Wilder's smoothing forward to the desired shift
+   for(int i = startIdx - period; i > shift; i--)
+   {
+      double change = closes[i-1] - closes[i];
+      double gain = (change > 0) ? change : 0;
+      double loss = (change < 0) ? -change : 0;
+      
+      avgGain = (avgGain * (period - 1) + gain) / period;
+      avgLoss = (avgLoss * (period - 1) + loss) / period;
+   }
+   
+   if(avgLoss == 0) return 100;
+   
+   double rs  = avgGain / avgLoss;
+   double rsi = 100 - (100 / (1 + rs));
+   
+   return rsi;
 }
